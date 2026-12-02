@@ -293,6 +293,17 @@ file_scoped_queries_handle_markdown_paragraph_facts_test() ->
         ?assertEqual(list_to_binary(Path), maps:get(<<"file">>, Witness))
     end).
 
+variable_bound_functions_are_listed_as_callers_test() ->
+    Fixture = filename:absname("test/fixtures/variable_bound_functions.ts"),
+    {ok, Report} = symbolic_parse:scan_paths_report([Fixture]),
+    Metadata = #{<<"complete">> => true,
+        <<"scan_paths">> => [list_to_binary(Fixture)],
+        <<"files">> => 1, <<"failed_files">> => []},
+    {ok, Answer} = symbolic_ask:ask(maps:get(facts, Report),
+        "which functions call helper/1?", Metadata),
+    ?assertMatch(#{<<"type">> := <<"enumerate">>,
+        <<"answer">> := [<<"arrowFn/1">>, <<"asyncArrowFn/1">>, <<"declaredFn/1">>]}, Answer).
+
 factory_wrapped_handler_calls_are_attributed_to_the_export_test() ->
     Fixture = filename:absname("test/fixtures/wrapped_handler.ts"),
     {ok, Report} = symbolic_parse:scan_paths_report([Fixture]),

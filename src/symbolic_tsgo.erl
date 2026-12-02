@@ -304,7 +304,10 @@ function_locations(Facts, SourceMap) ->
     ReturnAnnotations = function_return_annotations(Facts),
     [function_location(Path, Start, End, Name, Line, Source,
                        function_has_return_type(ReturnAnnotations, File, Start, End, Name)) ||
-        {function_decl, {File, Start, End}, _Language, Name, _Arity, _Kind, File, Line} <- Facts,
+        {function_decl, {File, Start, End}, _Language, Name, _Arity, Kind, File, Line} <- Facts,
+        %% Initializer spans do not contain the binding name. The var_decl
+        %% already supplies its position; don't match text inside its body.
+        Kind =/= arrow_function, Kind =/= function_expression,
         is_atom(File), is_integer(Start), is_integer(End),
         Path <- [file_path(File)],
         Source <- [maps:get(Path, SourceMap, <<>>)],

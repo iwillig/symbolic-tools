@@ -123,6 +123,15 @@ language-specific sections.
 - **`File`** — the source file path, as an atom.
 - **`Line`** — 1-based line number of the definition.
 
+TypeScript also indexes direct arrow and function-expression initializers of
+identifier bindings, such as `const f = (x: number) => x` and
+`const f = function inner() {}`. The name and line come from the binding
+(`f`, not `inner`); the arity and raw parameter text come from the initializer.
+A bare arrow parameter (`x => x`) has arity `1` and `Params = <<"x">>`.
+Calls in the initializer are attributed to that binding, and an `async`
+initializer emits `async_function/4` with the same name, arity, and binding
+line. Wrapped initializers and assignment expressions are not indexed this way.
+
 Module name is still not tracked (`Function` alone, not
 `Module:Function/Arity`) — that part of the original Phase 1
 simplification remains. Arity **is** now tracked (added after dogfooding
@@ -873,8 +882,10 @@ pretending every language has the same declaration model:
 
 - Erlang: `clause`, one fact per `function_clause` (multi-clause
   functions therefore have multiple records).
-- TypeScript: `function` or `generator_function`, for the named function
-  declaration forms currently captured by `defines/5`.
+- TypeScript: `function` or `generator_function` for declarations;
+  `arrow_function` or `function_expression` for direct variable-bound
+  initializers. For these initializers the ID spans the function expression
+  itself, while the name and line identify the binding.
 - Rust: `function`, `method`, `trait_method`, `trait_signature`, or
   `declaration`, as described under `rust_function/9`.
 

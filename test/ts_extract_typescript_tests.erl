@@ -61,6 +61,63 @@ extracts_normalized_function_declarations_test() ->
         Path0 =:= Path]),
     ?assertEqual(Legacy, Common).
 
+extracts_variable_bound_functions_test() ->
+    Source = ~b"""
+        export const arrow = (x: number) => { return helper(x); };
+        export const asyncArrow =
+          async (x: number) => { return await helper(x); };
+        const bare = x => helper(x);
+        const named = function inner(x: number) { return helper(x); };
+        const anonymous = async function () { return helper(0); };
+        """,
+    Facts = ts_extract_typescript:text("bound.ts", Source),
+    Path = 'bound.ts',
+    ?assertEqual(lists:sort([
+        {arrow, 1, <<"(x: number)">>, 1},
+        {asyncArrow, 1, <<"(x: number)">>, 2},
+        {bare, 1, <<"x">>, 4},
+        {named, 1, <<"(x: number)">>, 5},
+        {anonymous, 0, <<"()">>, 6}
+    ]), lists:sort([{Name, A, Params, L} || {defines, Name, A, Params, _, L} <- Facts])),
+    ?assertEqual(lists:sort([
+        {arrow, 1, arrow_function, 1}, {asyncArrow, 1, arrow_function, 2},
+        {bare, 1, arrow_function, 4}, {named, 1, function_expression, 5},
+        {anonymous, 0, function_expression, 6}
+    ]), lists:sort([{Name, A, Kind, L} ||
+        {function_decl, {File, _, _}, typescript, Name, A, Kind, File, L} <- Facts,
+        File =:= Path])),
+    [{Start, End}] = [{S, E} ||
+        {function_decl, {File, S, E}, typescript, asyncArrow, 1, arrow_function, File, 2}
+            <- Facts, File =:= Path],
+    ?assertEqual(<<"async (x: number) => { return await helper(x); }">>,
+        binary:part(Source, Start, End - Start)),
+    ?assertEqual(lists:sort([
+        {arrow, 1, 1}, {asyncArrow, 1, 3}, {bare, 1, 4}, {named, 1, 5}, {anonymous, 0, 6}
+    ]), lists:sort([{Name, A, L} || {calls, Name, A, {local, helper, 1}, _, L} <- Facts])),
+    ?assertEqual(lists:sort([{anonymous, 0, 6}, {asyncArrow, 1, 2}]),
+        lists:sort([{Name, A, L} || {async_function, Name, A, _, L} <- Facts])),
+    ?assert(lists:member({await_expr, asyncArrow, 1, Path, 3}, Facts)).
+
+bound_function_owns_nested_calls_and_returned_keys_test() ->
+    Facts = ts_extract_typescript:text("owners.ts", """
+        export const handler = factory(() => {
+          const inner = function () {
+            run(() => helper());
+            run(() => { return { hidden: true }; });
+            return { innerKey: true };
+          };
+          const arrow = () => { return { arrowKey: true }; };
+          helper();
+          return { handlerKey: true };
+        });
+        """),
+    ?assertEqual([arrow, inner], [Name || {defines, Name, _, _, _, _} <- Facts]),
+    ?assertEqual([{handler, 0, 8}, {inner, 0, 3}],
+        [{Name, A, L} || {calls, Name, A, {local, helper, 0}, _, L} <- Facts]),
+    ?assertEqual([{arrow, 0, arrowKey, 7, 7}, {handler, 0, handlerKey, 9, 9},
+                  {inner, 0, innerKey, 5, 5}],
+        [{Name, A, Key, R, L} || {return_object_key, Name, A, Key, _, R, L} <- Facts]).
+
 extracts_local_call_test() ->
     Facts = ts_extract_typescript:file(?FIXTURE),
     Path = list_to_atom(?FIXTURE),

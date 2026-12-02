@@ -63,6 +63,14 @@ paragraph_argument_order_is_handled_test() ->
         file:delete(Path)
     end.
 
+function_search_finds_typescript_arrow_binding_test() ->
+    Fixture = filename:absname("test/fixtures/variable_bound_functions.ts"),
+    {ok, Report} = symbolic_parse:scan_paths_report([Fixture]),
+    {ok, Results} = symbolic_search:run_functions_facts(maps:get(facts, Report), "arrowFn", 10),
+    File = list_to_binary(Fixture),
+    ?assertMatch([#{<<"function">> := <<"arrowFn">>, <<"arity">> := 1,
+                    <<"file">> := File, <<"line">> := 3} | _], Results).
+
 function_search_ranks_exact_before_prefix_and_text_hits_test() ->
     Facts = [
         {defines, handle_user_event, 2, [], <<"src/exact.erl">>, 10},

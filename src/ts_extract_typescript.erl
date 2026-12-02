@@ -77,9 +77,9 @@
 %%%   return_object_key(Function, Arity, Key, File, ReturnLine, KeyLine) — an object
 %%%                                                         key structurally inside a
 %%%                                                         valued return expression
-%%%   async_function(Function, Arity, File, Line)       — a function_declaration
-%%                                                         with a literal `async`
-%%                                                         token child
+%%%   async_function(Function, Arity, File, Line)       — a function declaration or
+%%%                                                         variable-bound initializer
+%%%                                                         with an `async` token child
 %%   generator_function(Function, Arity, File, Line)   — a generator_function_declaration
 %%                                                         (`function* foo(){}`); a
 %%                                                         SEPARATE node type from
@@ -109,8 +109,8 @@
 %%% one would make a trailing comment after a `return` look like
 %%% unreachable code.
 %%%
-%%% Arity/ArgCount/Params come from `function_declaration`'s "parameters"
-%%% field and `call_expression`'s "arguments" field — same technique and
+%%% Arity/ArgCount/Params come from a function's "parameters" field (or
+%%% an arrow's bare "parameter") and a call's "arguments" field — same technique and
 %%% same false-positive fix as ts_extract_erlang.erl's identical header
 %%% note (query/2-vs-query/3-style ambiguity, and its CallerArity note
 %%% for the query/1-calls-query/2 half of that same gap).
@@ -144,7 +144,13 @@
 %% ts_extract_erlang.erl's ?BINARY_OP_QUERIES already uses for its own
 %% no-fields case.
 -define(GENERATOR_DEF_QUERY, <<"(generator_function_declaration name: (identifier) @fun_name)">>).
--define(ASYNC_FUNCTION_QUERY, <<"(function_declaration \"async\") @f">>).
+-define(BOUND_FUNCTION_QUERY, <<
+    "(variable_declarator name: (identifier) "
+    "value: [(arrow_function) (function_expression)] @bound)">>).
+-define(ASYNC_FUNCTION_QUERY, <<
+    "(function_declaration \"async\") @f "
+    "(variable_declarator name: (identifier) "
+    "value: [(arrow_function \"async\") (function_expression \"async\")] @bound)">>).
 -define(GENERATOR_FUNCTION_QUERY, <<"(generator_function_declaration) @f">>).
 -define(AWAIT_QUERY, <<"(await_expression) @a">>).
 -define(YIELD_QUERY, <<"(yield_expression) @y">>).
@@ -259,6 +265,7 @@ text(Path, Src0) ->
     Facts =
         defines(Lang, Root, Src, PathAtom) ++
         function_decl_facts(Lang, Root, Src, PathAtom) ++
+        bound_function_facts(Lang, Root, Src, PathAtom) ++
         local_calls(Lang, Root, Src, PathAtom) ++
         member_calls(Lang, Root, Src, PathAtom) ++
         new_calls(Lang, Root, Src, PathAtom) ++
@@ -316,10 +323,8 @@ generator_defines(Lang, Root, Src, PathAtom) ->
      || {"fun_name", N} <- Caps
     ]).
 
-%% Common, additive declaration view. It includes the same named function
-%% declarations already represented by defines/5, plus their parse-local
-%% source-span identity and an explicit syntax kind. Methods are not yet
-%% part of TypeScript defines/5 and are therefore not claimed here.
+%% Common declaration view of function declarations. Variable-bound
+%% initializers emit both declaration views in bound_function_facts/4.
 function_decl_facts(Lang, Root, Src, PathAtom) ->
     Queries = [
         {<<"(function_declaration) @f">>, function},
@@ -338,6 +343,65 @@ function_decl_fact(Node, Kind, Src, PathAtom) ->
     {function_decl, node_id(PathAtom, Node), typescript,
      to_atom(symbolic_ts:node_text(NameNode, Src)),
      symbolic_ts:node_named_child_count(ParamsNode), Kind, PathAtom, line(Node)}.
+
+bound_function_facts(Lang, Root, Src, PathAtom) ->
+    {Q, _, _} = symbolic_ts:query_new(Lang, ?BOUND_FUNCTION_QUERY),
+    lists:append([
+        [{defines, Name, Arity, Params, PathAtom, Line},
+         {function_decl, node_id(PathAtom, Node), typescript,
+          Name, Arity, bound_function_kind(Node), PathAtom, Line}]
+     || {"bound", Node} <- symbolic_ts:query_capture(Root, Q),
+        {ok, Name, Arity, Params, Line} <- [bound_function(Node, Src)]
+    ]).
+
+bound_function_kind(Node) ->
+    case symbolic_ts:node_type(Node) of
+        "arrow_function" -> arrow_function;
+        "function_expression" -> function_expression
+    end.
+
+%% The binding owns the name and line; the initializer owns the parameters.
+%% In particular, a function expression's optional inner name isn't the binding.
+bound_function(Node, Src) ->
+    Parent = symbolic_ts:node_parent(Node),
+    case symbolic_ts:node_type(Parent) of
+        "variable_declarator" ->
+            case bound_name_node(Node, Parent) of
+                {ok, NameNode} ->
+                    case function_params(Node, Src) of
+                        {Arity, Params} ->
+                            Name = to_atom(symbolic_ts:node_text(NameNode, Src)),
+                            {ok, Name, Arity, Params, line(NameNode)};
+                        undefined -> false
+                    end;
+                false -> false
+            end;
+        _ -> false
+    end.
+
+bound_name_node(Node, Declarator) ->
+    Name = symbolic_ts:node_child_by_field_name(Declarator, <<"name">>),
+    Value = symbolic_ts:node_child_by_field_name(Declarator, <<"value">>),
+    case symbolic_ts:node_type(Name) =:= "identifier"
+            andalso not symbolic_ts:node_is_null(Value)
+            andalso same_node(Node, Value) of
+        true -> {ok, Name};
+        false -> false
+    end.
+
+function_params(Node, Src) ->
+    Params = symbolic_ts:node_child_by_field_name(Node, <<"parameters">>),
+    case symbolic_ts:node_is_null(Params) of
+        false ->
+            {symbolic_ts:node_named_child_count(Params),
+             to_text(symbolic_ts:node_text(Params, Src))};
+        true ->
+            Bare = symbolic_ts:node_child_by_field_name(Node, <<"parameter">>),
+            case symbolic_ts:node_type(Bare) of
+                "identifier" -> {1, to_text(symbolic_ts:node_text(Bare, Src))};
+                _ -> undefined
+            end
+    end.
 
 %% Source-level TypeScript type syntax. These facts preserve the exact
 %% written type expression and byte span; they do not claim checker-resolved
@@ -484,17 +548,14 @@ last_named_child(Node) ->
 node_missing(undefined) -> true;
 node_missing(Node) -> symbolic_ts:node_is_null(Node).
 
-%% async_function/4: a function_declaration with a literal `async` token
-%% child — Name/Arity read directly off the captured node's own fields,
-%% the same technique define_fact/3 uses via its parent, just without the
-%% extra node_parent/1 hop (the capture here already IS the declaration).
+%% async_function/4: an `async` token on a declaration or direct initializer.
 async_functions(Lang, Root, Src, PathAtom) ->
     {Q, _, _} = symbolic_ts:query_new(Lang, ?ASYNC_FUNCTION_QUERY),
     Caps = symbolic_ts:query_capture(Root, Q),
-    lists:usort([
-        function_marker_fact(async_function, N, Src, PathAtom)
-     || {"f", N} <- Caps
-    ]).
+    [function_marker_fact(async_function, N, Src, PathAtom) || {"f", N} <- Caps] ++
+    [{async_function, Name, Arity, PathAtom, Line}
+     || {"bound", Node} <- Caps,
+        {ok, Name, Arity, _, Line} <- [bound_function(Node, Src)]].
 
 %% generator_function/4: same idea, for generator_function_declaration —
 %% every match of ?GENERATOR_DEF_QUERY's own node, tagged instead of named.
@@ -681,12 +742,8 @@ return_function_owner(Node, Src) ->
             case symbolic_ts:node_type(Parent) of
                 "function_declaration" -> caller_info(Parent, Src);
                 "generator_function_declaration" -> caller_info(Parent, Src);
-                "arrow_function" ->
-                    case exported_factory_handler(Parent, Src) of
-                        {ok, Name, Arity} -> {Name, Arity};
-                        false -> undefined
-                    end;
-                "function_expression" -> undefined;
+                "arrow_function" -> initializer_owner(Parent, Src, arrow_function);
+                "function_expression" -> initializer_owner(Parent, Src, function_expression);
                 "method_definition" -> undefined;
                 _ -> return_function_owner(Parent, Src)
             end
@@ -1715,12 +1772,9 @@ definition_name(Node, Src) ->
             false
     end.
 
-%% Walk up to the nearest named function declaration to attribute a
-%% call site to the function it appears in. An arrow callback passed to
-%% an exported factory call is attributed to that exported binding, using
-%% the callback's own parameter count; other anonymous functions keep
-%% walking outward as before. If neither identity is available, return
-%% {undefined, undefined} rather than inventing one.
+%% Walk up to the nearest named declaration or variable-bound function.
+%% An unbound arrow may still be an exported factory handler; otherwise
+%% keep walking outward and return {undefined, undefined} at the root.
 caller_info(Node, Src) ->
     case symbolic_ts:node_type(Node) of
         "function_declaration" ->
@@ -1738,12 +1792,26 @@ caller_info(Node, Src) ->
             NameNode = symbolic_ts:node_child_by_field_name(Node, <<"name">>),
             {Arity, _Params} = args_shape(Node, <<"parameters">>, Src),
             {to_atom(symbolic_ts:node_text(NameNode, Src)), Arity};
-        "arrow_function" ->
+        "arrow_function" -> caller_info_initializer(Node, Src, arrow_function);
+        "function_expression" -> caller_info_initializer(Node, Src, function_expression);
+        _ -> caller_info_parent(Node, Src)
+    end.
+
+caller_info_initializer(Node, Src, Kind) ->
+    case initializer_owner(Node, Src, Kind) of
+        undefined -> caller_info_parent(Node, Src);
+        Owner -> Owner
+    end.
+
+initializer_owner(Node, Src, Kind) ->
+    case bound_function(Node, Src) of
+        {ok, Name, Arity, _, _} -> {Name, Arity};
+        false when Kind =:= arrow_function ->
             case exported_factory_handler(Node, Src) of
                 {ok, Name, Arity} -> {Name, Arity};
-                false -> caller_info_parent(Node, Src)
+                false -> undefined
             end;
-        _ -> caller_info_parent(Node, Src)
+        false -> undefined
     end.
 
 caller_info_parent(Node, Src) ->
@@ -1778,18 +1846,31 @@ exported_factory_binding(Node) ->
             case symbolic_ts:node_type(Parent) of
                 "function_declaration" -> false;
                 "generator_function_declaration" -> false;
-                "variable_declarator" ->
-                    case exported_factory_variable(Parent) of
-                        {ok, NameNode, CallNode} ->
-                            case sole_factory_arrow(CallNode) of
-                                {ok, HandlerArrow} ->
-                                    {ok, NameNode, HandlerArrow};
-                                false -> exported_factory_binding(Parent)
-                            end;
-                        false -> exported_factory_binding(Parent)
-                    end;
+                "variable_declarator" -> exported_factory_declarator(Node, Parent);
                 _ -> exported_factory_binding(Parent)
             end
+    end.
+
+exported_factory_declarator(Node, Declarator) ->
+    case symbolic_ts:node_type(Node) of
+        "arrow_function" -> exported_factory_past_initializer(Node, Declarator);
+        "function_expression" -> exported_factory_past_initializer(Node, Declarator);
+        _ ->
+            case exported_factory_variable(Declarator) of
+                {ok, NameNode, CallNode} ->
+                    case sole_factory_arrow(CallNode) of
+                        {ok, HandlerArrow} -> {ok, NameNode, HandlerArrow};
+                        false -> exported_factory_binding(Declarator)
+                    end;
+                false -> exported_factory_binding(Declarator)
+            end
+    end.
+
+%% A bound initializer is a nearer owner than any enclosing factory.
+exported_factory_past_initializer(Node, Declarator) ->
+    case bound_name_node(Node, Declarator) of
+        {ok, _} -> false;
+        false -> exported_factory_binding(Declarator)
     end.
 
 exported_factory_variable(Variable) ->
