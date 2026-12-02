@@ -129,6 +129,26 @@ checker_enriches_shared_facts_and_keeps_diagnostics_source_located_test() ->
         end)
     end.
 
+checker_keeps_bound_function_types_at_the_binding_test() ->
+    case os:getenv("SYMBOLIC_TEST_TYPESCRIPT_PACKAGE") of
+        false -> ok;
+        Package -> with_project(Package, fun(Root, ConfigPath, SourcePath, _) ->
+            Source = <<"export const bound = () => \"bound\";\n">>,
+            ok = file:write_file(SourcePath, Source),
+            Report = #{facts => ts_extract_typescript:file(SourcePath), files => [SourcePath]},
+            {ok, Enriched} = symbolic_ts_project:analyze(Report, Root,
+                #{enabled => true, projects => [ConfigPath]}),
+            ?assertEqual(ok, maps:get(status, maps:get(type_analysis, Enriched))),
+            File = list_to_atom(SourcePath),
+            Ranges = [{Start, End} ||
+                {ts_type_at, _, _, _, _, Path, Start, End} <- maps:get(facts, Enriched),
+                Path =:= File],
+            [{Binding, Len}, {InString, Len}] = binary:matches(Source, <<"bound">>),
+            ?assert(lists:member({Binding, Binding + Len}, Ranges)),
+            ?assertNot(lists:member({InString, InString + Len}, Ranges))
+        end)
+    end.
+
 compiler_input_files_track_newly_resolved_unscanned_dependency_test() ->
     case os:getenv("SYMBOLIC_TEST_TYPESCRIPT_PACKAGE") of
         false -> ok;
