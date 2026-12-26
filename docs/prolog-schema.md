@@ -515,8 +515,8 @@ StartByte}` alone — **a real bug found by actually running this**, not
 a hypothetical: a binary expression and its own leftmost operand
 routinely start at the *same* byte (`x == x` — the expression and its
 left `x` both start where `x` starts), so start-byte alone collided
-until `EndByte` was added to disambiguate. No two distinct nodes in one
-parse occupy the identical byte range, so the span can't collide.
+until `EndByte` was added to disambiguate. A program and its only child
+can still share a byte range. Module scopes handle that case below.
 
 **Same `existence_error`-on-zero-clauses caveat as `branch/5`** (see
 that section above) applies to all five predicates here — a codebase
@@ -539,7 +539,8 @@ different enough to need its own separate design, not guessed at here.
   for a function's *immediate* body block), `block` (any other
   `statement_block`, or a `for_statement`'s own header), or `module`
   (the file's top level). `ParentScopeId` is the atom `none` only for
-  the module scope.
+  the module scope. The module reserves `{File, 0, 0}` so a function or
+  block covering the entire file keeps its own span and a distinct parent.
 - **`var_decl(Id, Name, Kind, ScopeId, File, Line)`** — `Kind` is
   `` 'var' ``, `` 'let' `` (a reserved word in Erlang, so always the
   quoted atom), `const`, `param`, or `import` (an import binding — see

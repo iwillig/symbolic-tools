@@ -1404,11 +1404,8 @@ ensure_decimal_mantissa(Mantissa, Exponent) ->
 %% — the expression and its left `x` both start where `x` starts), so
 %% {File, StartByte} alone collides — found empirically, by running
 %% this against a real `x == x` snippet and seeing the left operand's
-%% Id come back identical to its parent expression's. A byte SPAN can't
-%% collide: no two distinct nodes in one parse occupy the identical
-%% range. Every other fact so far keys on (Fun, Arity, File, Line)
-%% alone; this family needs finer precision (see exprs/4's own doc
-%% comment).
+%% Id come back identical to its parent expression's. The program can
+%% share a span with its only child; see scope_facts/4.
 node_id(PathAtom, Node) ->
     {PathAtom, symbolic_ts:node_start_byte(Node), symbolic_ts:node_end_byte(Node)}.
 
@@ -1459,7 +1456,8 @@ node_id(PathAtom, Node) ->
 %% — they're simply ignored), so folding ImportFacts into the same
 %% DeclFacts list resolve_refs/3 consults is the whole fix.
 scope_facts(Lang, Root, Src, PathAtom) ->
-    ModuleScope = node_id(PathAtom, Root),
+    %% A whole-file function or block would otherwise be its own parent.
+    ModuleScope = {PathAtom, 0, 0},
     {DeclFacts, ScopeFacts, RawRefs} = walk_scope(Root, ModuleScope, ModuleScope, Src, PathAtom),
     AllScopeFacts = [{scope, ModuleScope, module, none, PathAtom} | ScopeFacts],
     ImportFacts = imports(Lang, Root, Src, PathAtom, ModuleScope),

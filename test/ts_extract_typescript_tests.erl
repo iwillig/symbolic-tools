@@ -325,6 +325,20 @@ only_id([Id]) -> Id.
 operand_id(Facts, ParentId, Role) ->
     only_id([ChildId || {expr_operand, Id, R, ChildId} <- Facts, Id =:= ParentId, R =:= Role]).
 
+whole_file_scope_has_a_distinct_parent_test() ->
+    %% No trailing newline: the program and its only function span the same bytes.
+    Src = "function f(x) { return helper(x); }",
+    Facts = ts_extract_typescript:text("single.ts", Src),
+    [Module] = [Id || {scope, Id, module, none, _} <- Facts],
+    [{Function, Parent}] = [{Id, P} || {scope, Id, function, P, _} <- Facts],
+    ?assertEqual(Module, Parent),
+    ?assertNotEqual(Module, Function),
+    [Param] = [Id || {var_decl, Id, x, param, _, _, _} <- Facts],
+    [X] = [Id || {var_ref, Id, x, _, _, _, _} <- Facts],
+    [Helper] = [Id || {var_ref, Id, helper, _, _, _, _} <- Facts],
+    ?assert(lists:member({resolves_to, X, Param}, Facts)),
+    ?assert(lists:member({resolves_to, Helper, undefined}, Facts)).
+
 %% A deliberately tricky snippet, exercising every real edge this
 %% feature needs to get right, not just the easy case: a `let x`
 %% shadowed by a nested block's own `let x` (must resolve to the INNER
