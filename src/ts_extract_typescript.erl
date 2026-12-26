@@ -342,7 +342,7 @@ function_decl_fact(Node, Kind, Src, PathAtom) ->
     ParamsNode = symbolic_ts:node_child_by_field_name(Node, <<"parameters">>),
     {function_decl, node_id(PathAtom, Node), typescript,
      to_atom(symbolic_ts:node_text(NameNode, Src)),
-     symbolic_ts:node_named_child_count(ParamsNode), Kind, PathAtom, line(Node)}.
+     parameter_arity(ParamsNode), Kind, PathAtom, line(Node)}.
 
 bound_function_facts(Lang, Root, Src, PathAtom) ->
     {Q, _, _} = symbolic_ts:query_new(Lang, ?BOUND_FUNCTION_QUERY),
@@ -393,7 +393,7 @@ function_params(Node, Src) ->
     Params = symbolic_ts:node_child_by_field_name(Node, <<"parameters">>),
     case symbolic_ts:node_is_null(Params) of
         false ->
-            {symbolic_ts:node_named_child_count(Params),
+            {parameter_arity(Params),
              to_text(symbolic_ts:node_text(Params, Src))};
         true ->
             Bare = symbolic_ts:node_child_by_field_name(Node, <<"parameter">>),
@@ -591,9 +591,13 @@ keyword_expr_fact(FactName, N, Src, PathAtom) ->
     {Caller, CallerArity} = caller_info(N, Src),
     {FactName, Caller, CallerArity, PathAtom, line(N)}.
 
-%% A node's arg-list field (`formal_parameters` for a declaration,
-%% `arguments` for a call) — named-child count is the arity/arg count,
-%% and the field's own text is the raw "(a, b)" for a human/LLM to read.
+%% Tree-sitter includes comments among the named children of formal_parameters.
+parameter_arity(Params) ->
+    length([I || I <- lists:seq(0, symbolic_ts:node_named_child_count(Params) - 1),
+                 symbolic_ts:node_type(symbolic_ts:node_named_child(Params, I)) =/= "comment"]).
+
+args_shape(Node, <<"parameters">>, Src) ->
+    function_params(Node, Src);
 args_shape(Node, FieldName, Src) ->
     ArgsNode = symbolic_ts:node_child_by_field_name(Node, FieldName),
     {symbolic_ts:node_named_child_count(ArgsNode),

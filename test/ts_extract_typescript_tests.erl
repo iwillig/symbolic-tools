@@ -98,6 +98,23 @@ extracts_variable_bound_functions_test() ->
         lists:sort([{Name, A, L} || {async_function, Name, A, _, L} <- Facts])),
     ?assert(lists:member({await_expr, asyncArrow, 1, Path, 3}, Facts)).
 
+parameter_comments_do_not_change_function_arity_test() ->
+    Facts = ts_extract_typescript:text("comments.ts", """
+        const arrow = async (/* note */ x: number) => helper(x);
+        const empty = async function (/* none */) { return helper(0); };
+        const pair = (x: number, /* note */ y: number) => helper(x + y);
+        async function ordinary(x: number /* note */) { return helper(x); }
+        """),
+    Expected = [{arrow, 1}, {empty, 0}, {ordinary, 1}, {pair, 2}],
+    ?assertEqual(Expected,
+        lists:sort([{N, A} || {defines, N, A, _, _, _} <- Facts])),
+    ?assertEqual(Expected,
+        lists:sort([{N, A} || {function_decl, _, typescript, N, A, _, _, _} <- Facts])),
+    ?assertEqual(Expected,
+        lists:sort([{N, A} || {calls, N, A, {local, helper, 1}, _, _} <- Facts])),
+    ?assertEqual([{arrow, 1}, {empty, 0}, {ordinary, 1}],
+        lists:sort([{N, A} || {async_function, N, A, _, _} <- Facts])).
+
 bound_function_owns_nested_calls_and_returned_keys_test() ->
     Facts = ts_extract_typescript:text("owners.ts", """
         export const handler = factory(() => {
